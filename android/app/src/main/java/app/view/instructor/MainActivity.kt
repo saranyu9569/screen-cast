@@ -12,6 +12,9 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.JavascriptInterface
@@ -46,8 +49,30 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0) // for the "sharing screen" notice
         }
+        keepClearOfSystemBars()
         val url = serverUrl
         if (url == null) showServerSetup(null) else showWeb(url)
+    }
+
+    /**
+     * Android 15 draws apps edge to edge, under the status and navigation bars, which covered the page's bottom
+     * bar on tablets like Samsung's. Pad the content (every screen's parent) clear of the bars, the camera cutout and
+     * the keyboard, which adjustResize no longer handles there. Older versions already lay the window out this way.
+     */
+    private fun keepClearOfSystemBars() {
+        if (Build.VERSION.SDK_INT < 35) return
+        window.decorView.setBackgroundColor(Color.WHITE) // shows behind the bars, matching the page's bars
+        window.insetsController?.setSystemBarsAppearance( // dark icons on the white background
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+        )
+        findViewById<View>(android.R.id.content).setOnApplyWindowInsetsListener { v, insets ->
+            val clear = insets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime(),
+            )
+            v.setPadding(clear.left, clear.top, clear.right, clear.bottom)
+            WindowInsets.CONSUMED
+        }
     }
 
     // ---------- Server address (asked on first launch, changeable from the web Settings page) ----------
