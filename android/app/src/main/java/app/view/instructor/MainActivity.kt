@@ -3,6 +3,7 @@ package app.view.instructor
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -22,6 +23,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -38,6 +40,7 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingShareToken: String? = null
+    private var loadError: AlertDialog? = null
 
     private val prefs by lazy { getSharedPreferences("view", MODE_PRIVATE) }
     private val serverUrl get() = prefs.getString("server", null)
@@ -138,7 +141,22 @@ class MainActivity : Activity() {
                 }
 
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                    if (request.isForMainFrame) showServerSetup("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ (${error.description}) ตรวจสอบที่อยู่หรืออินเทอร์เน็ต")
+                    if (request.isForMainFrame) showLoadError("หาเซิร์ฟเวอร์ไม่เจอ ตรวจสอบที่อยู่หรืออินเทอร์เน็ต\n\n($base)")
+                }
+
+                // A wrong address on a host like Railway answers with its own 404 page rather than failing to connect.
+                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                    if (!request.isForMainFrame) return
+                    val code = response.statusCode
+                    if (code == 404) showLoadError("ไม่พบ VIEW ที่อยู่นี้ ตรวจสอบว่าพิมพ์ที่อยู่ถูกต้อง\n\n($base)")
+                    else if (code >= 400) showLoadError("เซิร์ฟเวอร์ตอบกลับผิดพลาด ($code) อาจกำลังเริ่มระบบอยู่ ลองอีกครั้งในอีกสักครู่\n\n($base)")
+                }
+
+                // Any other site that loads fine is still the wrong address. VIEW's index.html title starts with "VIEW".
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (view.title?.startsWith("VIEW") != true) {
+                        showLoadError("ที่อยู่นี้ไม่ใช่เซิร์ฟเวอร์ VIEW ตรวจสอบว่าพิมพ์ที่อยู่ถูกต้อง\n\n($base)")
+                    }
                 }
             }
             webChromeClient = object : WebChromeClient() {
@@ -161,6 +179,19 @@ class MainActivity : Activity() {
         setContentView(webView)
         webView.loadUrl("$base/#/instructor")
         ScreenShareService.onEnded = { runOnUiThread { notifyWeb("viewnative-share-ended") } }
+    }
+
+    /** Wrong or unreachable server: a modal that can't be dismissed, so the user is never left stuck on a foreign page. */
+    private fun showLoadError(message: String) {
+        // One load can report several problems, and a WebView left behind by "แก้ไขที่อยู่" may still be loading.
+        if (loadError?.isShowing == true || isFinishing || !webView.isAttachedToWindow) return
+        loadError = AlertDialog.Builder(this)
+            .setTitle("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้")
+            .setMessage(message)
+            .setCancelable(false)
+            .setPositiveButton("แก้ไขที่อยู่") { _, _ -> showServerSetup(null) }
+            .setNegativeButton("ลองอีกครั้ง") { _, _ -> webView.reload() }
+            .show()
     }
 
     private fun notifyWeb(event: String) {
