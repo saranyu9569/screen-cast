@@ -4,6 +4,7 @@
 
 const FPS = 15
 const KEYFRAME_EVERY = FPS * 2 // late joiners and dropped chunks recover within ~2s
+const REPEAT_MS = 2000 // a still screen re-sends its last frame as a keyframe this often
 const BITRATE = 1_200_000
 const MAX_BACKLOG_BYTES = 512 * 1024 // upload falling behind: skip frames rather than build up delay
 
@@ -67,7 +68,15 @@ export async function startScreenShare({ onStart, onChunk, backlog, onEnd }: Sha
   let encoder: VideoEncoder | null = null
   let size = ''
   let frameCount = 0
+  let failures = 0
   let stopped = false
+  // A still screen delivers no new frames, so the newest one is kept and re-sent as a keyframe every couple of
+  // seconds (like KEY_REPEAT_PREVIOUS_FRAME_AFTER on Android). Without it, viewers who (re)join see nothing until
+  // the screen changes, and Chrome reclaims the idle encoder of a hidden tab, which used to end the share.
+  let last: VideoFrame | null = null
+  let lastAt = 0 // when `last` was captured
+  let lastSentAt = 0 // when a frame was last encoded, captured or repeated
+  let queue = Promise.resolve() // encodes run one at a time, since configuring awaits
 
   const configure = async (width: number, height: number) => {
     // H.264 needs even dimensions; the encoder scales the frame to fit.
@@ -77,8 +86,13 @@ export async function startScreenShare({ onStart, onChunk, backlog, onEnd }: Sha
     }
     for (const c of CODECS) {
       if ((await VideoEncoder.isConfigSupported({ ...config, codec: c })).supported) {
-        encoder?.close()
-        encoder = new VideoEncoder({ output: (chunk) => onChunk(packChunk(chunk)), error: () => stop() })
+        if (encoder?.state === 'configured') encoder.close()
+        encoder = new VideoEncoder({
+          output: (chunk) => { failures = 0; onChunk(packChunk(chunk)) },
+          // The browser can close the encoder (reclaimed in a background tab, GPU reset): the next frame
+          // reconfigures it. Only an encoder that keeps failing ends the share.
+          error: () => { if (++failures > 3) stop() },
+        })
         encoder.configure({ ...config, codec: c })
         if (c !== codec) onStart((codec = c))
         frameCount = 0 // next frame is a keyframe
@@ -88,11 +102,40 @@ export async function startScreenShare({ onStart, onChunk, backlog, onEnd }: Sha
     throw new Error('เบราว์เซอร์นี้เข้ารหัสวิดีโอไม่ได้')
   }
 
+  const encode = async (frame: VideoFrame, forceKey: boolean) => {
+    const nextSize = `${frame.displayWidth}x${frame.displayHeight}`
+    if (nextSize !== size || encoder?.state !== 'configured') {
+      size = nextSize
+      await configure(frame.displayWidth, frame.displayHeight)
+    }
+    if (stopped) return
+    const busy = encoder!.encodeQueueSize > 2 || backlog() > MAX_BACKLOG_BYTES
+    const key = forceKey || frameCount % KEYFRAME_EVERY === 0
+    if (!busy || key) {
+      encoder!.encode(frame, { keyFrame: key })
+      frameCount++
+    }
+  }
+  const run = (fn: () => Promise<void>) => (queue = queue.then(fn))
+
+  // Hidden tabs throttle main-thread timers to once a minute; a worker's timer keeps its pace.
+  const ticker = new Worker(URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${REPEAT_MS / 2})`])))
+  ticker.onmessage = () => {
+    const now = performance.now()
+    if (stopped || !last || now - lastSentAt < REPEAT_MS) return
+    lastSentAt = now
+    const copy = new VideoFrame(last, { timestamp: last.timestamp + (now - lastAt) * 1000 })
+    run(() => encode(copy, true)).finally(() => copy.close()).catch(stop)
+  }
+
   const stop = () => {
     if (stopped) return
     stopped = true
+    ticker.terminate()
     track.stop()
     if (encoder?.state === 'configured') encoder.close()
+    last?.close()
+    last = null
     onEnd()
   }
   track.addEventListener('ended', stop) // the browser's own "Stop sharing" button
@@ -105,21 +148,14 @@ export async function startScreenShare({ onStart, onChunk, backlog, onEnd }: Sha
       while (!stopped) {
         const { value: frame, done } = await reader.read()
         if (done || !frame) break
-        try {
-          const nextSize = `${frame.displayWidth}x${frame.displayHeight}`
-          if (nextSize !== size) {
-            size = nextSize
-            await configure(frame.displayWidth, frame.displayHeight)
-          }
-          const busy = encoder!.encodeQueueSize > 2 || backlog() > MAX_BACKLOG_BYTES
-          const key = frameCount % KEYFRAME_EVERY === 0
-          if (!busy || key) {
-            encoder!.encode(frame, { keyFrame: key })
-            frameCount++
-          }
-        } finally {
+        if (stopped) {
           frame.close()
+          break
         }
+        last?.close()
+        last = frame
+        lastAt = lastSentAt = performance.now()
+        await run(() => encode(frame, false))
       }
     } catch {
       // fall through to stop

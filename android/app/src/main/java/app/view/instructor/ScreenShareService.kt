@@ -40,7 +40,9 @@ class ScreenShareService : Service() {
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var codec: MediaCodec? = null
-    private var socket: WebSocket? = null
+    @Volatile private var socket: WebSocket? = null // latest connection attempt
+    @Volatile private var live: WebSocket? = null // the open socket chunks go to; null while reconnecting
+    @Volatile private var connected = false // got through at least once
     private var worker: HandlerThread? = null
     @Volatile private var stopping = false
 
@@ -114,7 +116,7 @@ class ScreenShareService : Service() {
                         return
                     }
                     val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-                    val ws = socket ?: return
+                    val ws = live ?: return // reconnecting: drop, viewers resync at the next keyframe
                     // Upload falling behind: skip deltas, never keyframes.
                     if (!key && ws.queueSize() > MAX_BACKLOG_BYTES) return
                     ws.send(pack(key, info.presentationTimeUs, if (key) (config ?: ByteArray(0)) + bytes else bytes).toByteString())
@@ -132,23 +134,62 @@ class ScreenShareService : Service() {
         val wsUrl = server.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") +
             "/ws?token=" + java.net.URLEncoder.encode(token, "UTF-8")
         val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
-        socket = client.newWebSocket(Request.Builder().url(wsUrl).build(), object : WebSocketListener() {
+        connect(client, wsUrl, handler) {
+            display = proj.createVirtualDisplay(
+                "VIEW screen share", width, height, resources.displayMetrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, handler,
+            )
+            encoder.start()
+            requestKeyframesPeriodically(handler)
+        }
+    }
+
+    /**
+     * Opens the socket and announces the share. The server ends the share whenever this socket drops (Wi-Fi blip,
+     * proxy timeout, missed ping), so after the first connection a drop reconnects and re-announces instead of
+     * stopping. [onFirstOpen] runs on the worker thread once, when capture should begin.
+     */
+    private fun connect(client: OkHttpClient, url: String, handler: Handler, onFirstOpen: () -> Unit) {
+        if (stopping) return
+        socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send("""{"type":"screenStart","codec":"$CODEC"}""")
                 handler.post {
-                    if (stopping) return@post
-                    display = proj.createVirtualDisplay(
-                        "VIEW screen share", width, height, resources.displayMetrics.densityDpi,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, handler,
-                    )
-                    encoder.start()
-                    requestKeyframesPeriodically(handler)
+                    if (stopping || webSocket !== socket) return@post
+                    live = webSocket
+                    if (connected) requestKeyframe() // viewers need a keyframe to pick the picture back up
+                    else {
+                        connected = true
+                        onFirstOpen()
+                    }
                 }
             }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = stopSharing()
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = stopSharing()
+            // Answer the server's close so onClosed follows.
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dropped(webSocket)
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dropped(webSocket)
+
+            private fun dropped(webSocket: WebSocket) {
+                handler.post {
+                    if (stopping || webSocket !== socket) return@post // already handled, or an older socket
+                    // Never got through: wrong server or offline, so report it instead of retrying forever.
+                    if (!connected) return@post stopSharing()
+                    socket = null
+                    live = null
+                    handler.postDelayed({ connect(client, url, handler, onFirstOpen) }, RECONNECT_MS)
+                }
+            }
         })
+    }
+
+    private fun requestKeyframe() {
+        try {
+            codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+        } catch (_: IllegalStateException) {}
     }
 
     // Belt and braces next to KEY_I_FRAME_INTERVAL: some encoders stretch the interval on static content.
@@ -156,9 +197,7 @@ class ScreenShareService : Service() {
         handler.postDelayed(object : Runnable {
             override fun run() {
                 if (stopping) return
-                try {
-                    codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
-                } catch (_: IllegalStateException) {}
+                requestKeyframe()
                 handler.postDelayed(this, KEYFRAME_SECONDS * 1000L)
             }
         }, KEYFRAME_SECONDS * 1000L)
@@ -225,6 +264,7 @@ class ScreenShareService : Service() {
         private const val KEYFRAME_SECONDS = 2
         private const val BITRATE = 1_200_000
         private const val MAX_BACKLOG_BYTES = 512L * 1024
+        private const val RECONNECT_MS = 1000L
         private const val MAX_LONG_SIDE = 1920
         private const val MAX_SHORT_SIDE = 1080
 

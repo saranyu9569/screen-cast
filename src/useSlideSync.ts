@@ -53,6 +53,8 @@ export function useSlideSync(token: string | null) {
   const wsRef = useRef<WebSocket | null>(null)
   // Receives binary screen-video chunks; set by the component that decodes them.
   const onScreenChunk = useRef<((chunk: ArrayBuffer) => void) | null>(null)
+  // Codec of this tab's own screen share while it runs.
+  const shareCodec = useRef<string | null>(null)
 
   useEffect(() => {
     let closed = false
@@ -64,7 +66,11 @@ export function useSlideSync(token: string | null) {
       const ws = new WebSocket(`${proto}://${location.host}/ws${query}`)
       wsRef.current = ws
       ws.binaryType = 'arraybuffer'
-      ws.onopen = () => setConnected(true)
+      ws.onopen = () => {
+        setConnected(true)
+        // The server ends a share when the sharer's socket drops; a reconnect picks it back up.
+        if (shareCodec.current) ws.send(JSON.stringify({ type: 'screenStart', codec: shareCodec.current }))
+      }
       ws.onmessage = (e) => {
         if (e.data instanceof ArrayBuffer) return onScreenChunk.current?.(e.data)
         const msg: Message = JSON.parse(e.data)
@@ -109,8 +115,14 @@ export function useSlideSync(token: string | null) {
     if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(data)
   }
   const screen = {
-    start: (codec: string) => raw(JSON.stringify({ type: 'screenStart', codec })),
-    stop: () => raw(JSON.stringify({ type: 'screenStop' })),
+    start: (codec: string) => {
+      shareCodec.current = codec
+      raw(JSON.stringify({ type: 'screenStart', codec }))
+    },
+    stop: () => {
+      shareCodec.current = null
+      raw(JSON.stringify({ type: 'screenStop' }))
+    },
     send: (chunk: ArrayBuffer) => raw(chunk),
     // Bytes queued but not yet sent; the encoder drops frames when the upload falls behind.
     backlog: () => wsRef.current?.bufferedAmount ?? 0,
