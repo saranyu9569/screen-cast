@@ -577,9 +577,6 @@ function Present({ state, connected, goto, ink, screen, token, end }: PresentPro
           <button className={sharing ? 'primary' : undefined} onClick={toggleShare} aria-pressed={sharing}>
             <Icon d={icons.cast} />{sharing ? 'หยุดแชร์จอ' : 'แชร์จอ'}
           </button>
-          <button className="danger-text" onClick={() => { setEndState('idle'); endRef.current?.showModal() }}>
-            <Icon d={icons.stop} />จบการนำเสนอ
-          </button>
           {shareError && <span className="error" role="alert">{shareError}</span>}
         </div>
         <SlideNav page={state.page} numPages={state.pdfUrl ? numPages : 0} go={go} />
@@ -587,6 +584,9 @@ function Present({ state, connected, goto, ink, screen, token, end }: PresentPro
           <Status connected={connected} />
           <FullscreenButton />
           <LockButton pinned={pinned} onToggle={togglePinned} />
+          <button className="end-btn" onClick={() => { setEndState('idle'); endRef.current?.showModal() }}>
+            <Icon d={icons.stop} />จบการนำเสนอ
+          </button>
         </div>
       </footer>
 
