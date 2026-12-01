@@ -17,6 +17,8 @@ export type SlideState = {
   ink: Ink
   // Set while the instructor shares their screen.
   screen: { codec: string } | null
+  // The instructor ended the presentation (until they start a new one).
+  ended: boolean
 }
 
 type Message =
@@ -48,7 +50,7 @@ function applyInk(ink: Ink, msg: Message): Ink {
 
 // Pass the instructor's login token to control slides; null joins as a viewer.
 export function useSlideSync(token: string | null) {
-  const [state, setState] = useState<SlideState>({ pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null })
+  const [state, setState] = useState<SlideState>({ pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null, ended: false })
   const [connected, setConnected] = useState(false)
   const [laser, setLaser] = useState<{ page: number; at: [number, number] } | null>(null)
   const wsRef = useRef<WebSocket | null>(null)

@@ -36,8 +36,9 @@ const unauthorized = () => new Response('กรุณาเข้าสู่ร
 
 type Role = 'instructor' | 'viewer'
 // screen: set while the instructor shares their screen; viewers then show the relayed video instead of the slide.
-type State = { pdfUrl: string | null; pdfName: string | null; page: number; ink: Ink; screen: { codec: string } | null }
-const state: State = { pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null }
+// ended: the instructor pressed "end presentation"; cleared when a deck or screen share starts again.
+type State = { pdfUrl: string | null; pdfName: string | null; page: number; ink: Ink; screen: { codec: string } | null; ended: boolean }
+const state: State = { pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null, ended: false }
 let sharer: ServerWebSocket<{ role: Role }> | null = null
 // A sharer whose socket drops gets this long to reconnect before viewers go back to the slides.
 const SHARER_GRACE_MS = 10_000
@@ -176,6 +177,7 @@ const server = Bun.serve<{ role: Role }>({
         clearTimeout(sharerGone)
         sharer = ws
         state.screen = { codec: msg.codec }
+        state.ended = false
         publishState()
         return
       }
@@ -226,6 +228,7 @@ function showDeck(deck: Deck) {
   state.pdfName = deck.name
   state.page = 1
   state.ink = inkByDeck.get(deck.id) ?? {}
+  state.ended = false
   publishState()
 }
 
@@ -236,7 +239,7 @@ function endPresentation() {
   sharer?.send(SCREEN_REPLACED) // a share running on another device stops too
   clearTimeout(sharerGone)
   sharer = null
-  Object.assign(state, { pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null })
+  Object.assign(state, { pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null, ended: true })
   publishState()
 }
 

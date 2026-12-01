@@ -39,6 +39,8 @@ function Viewer() {
             <InkLayer strokes={state.ink[page] ?? []} laserAt={laser?.page === page ? laser.at : null} />
           </PdfSlide>
         )
+        : state.ended
+        ? <p className="empty" role="status">การนำเสนอจบแล้ว ขอบคุณที่รับชม</p>
         : <p className="empty">รอผู้สอนแชร์สไลด์…</p>}
       {!pinned && <div className="reveal-zone" aria-hidden="true" />}
       <footer className={pinned ? 'bar pinned' : 'bar'}>
@@ -46,7 +48,9 @@ function Viewer() {
           <a href="#/instructor" className="who" title="เข้าสู่ระบบผู้สอน" aria-label="ผู้ชม — เข้าสู่ระบบผู้สอน">
             <PersonIcon />ผู้ชม
           </a>
-          <span className="muted current">{state.screen ? 'ผู้สอนกำลังแชร์หน้าจอ' : `ผู้สอนอยู่ที่สไลด์ ${state.page}`}</span>
+          <span className="muted current">
+            {state.screen ? 'ผู้สอนกำลังแชร์หน้าจอ' : state.ended ? 'จบการนำเสนอแล้ว' : `ผู้สอนอยู่ที่สไลด์ ${state.page}`}
+          </span>
         </div>
         <div className="nav" hidden={!!state.screen}>
           <SlideNav page={page} numPages={state.pdfUrl ? numPages : 0} go={go} />
