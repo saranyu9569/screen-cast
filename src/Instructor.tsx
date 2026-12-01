@@ -128,6 +128,11 @@ function InstructorApp({ token, username, onLogout }: AppProps) {
   }
 
   const auth = { Authorization: `Bearer ${token}` }
+  const end = async () => {
+    const res = await fetch('/api/end', { method: 'POST', headers: auth }).catch(() => null)
+    if (res?.status === 401) onLogout()
+    return !!res?.ok
+  }
   const decks = {
     list: async (): Promise<Deck[]> => {
       const res = await fetch('/api/decks', { headers: auth }).catch(() => null)
@@ -141,7 +146,7 @@ function InstructorApp({ token, username, onLogout }: AppProps) {
     },
   }
 
-  if (route === ROUTES.present) return <Present state={state} connected={connected} goto={goto} ink={ink} screen={screen} token={token} />
+  if (route === ROUTES.present) return <Present state={state} connected={connected} goto={goto} ink={ink} screen={screen} token={token} end={end} />
 
   const page =
     route === ROUTES.teach ? <TeachPage state={state} upload={upload} remove={remove} /> :
@@ -401,6 +406,7 @@ type PresentProps = {
   ink: ReturnType<typeof useSlideSync>['ink']
   screen: ReturnType<typeof useSlideSync>['screen']
   token: string
+  end: () => Promise<boolean>
 }
 
 const INK_COLORS = [
@@ -420,13 +426,15 @@ const INK_TOOLS: { tool: InkTool | null; label: string; icon: string }[] = [
   { tool: 'eraser', label: 'ยางลบ', icon: icons.eraser },
 ]
 
-function Present({ state, connected, goto, ink, screen, token }: PresentProps) {
+function Present({ state, connected, goto, ink, screen, token, end }: PresentProps) {
   const [numPages, setNumPages] = useState(0)
   const [pinned, togglePinned] = usePinnedBar()
   const [tool, setTool] = useState<InkTool | null>(null)
   const [color, setColor] = useState(INK_COLORS[0].value)
   const [sizePx, setSizePx] = useState(4)
   const exitRef = useRef<HTMLDialogElement>(null)
+  const endRef = useRef<HTMLDialogElement>(null)
+  const [endState, setEndState] = useState<'idle' | 'busy' | 'failed'>('idle')
   const [shareStream, setShareStream] = useState<MediaStream | null>(null)
   const [shareError, setShareError] = useState('')
   const stopShare = useRef<(() => void) | null>(null)
@@ -460,7 +468,7 @@ function Present({ state, connected, goto, ink, screen, token }: PresentProps) {
       const share = await startScreenShare({
         onStart: (codec) => screen.start(codec, () => {
           stopShare.current?.()
-          setShareError('มีเครื่องอื่นแชร์จอแทนแล้ว')
+          setShareError('หยุดแชร์จอแล้ว เพราะเครื่องอื่นเริ่มแชร์แทนหรือจบการนำเสนอ')
         }),
         onChunk: screen.send,
         backlog: screen.backlog,
@@ -486,6 +494,12 @@ function Present({ state, connected, goto, ink, screen, token }: PresentProps) {
   const leave = () => { location.hash = ROUTES.home }
   // Like PowerPoint: ink stays until the instructor leaves, then they choose to keep or discard it.
   const exit = () => (hasInk ? exitRef.current?.showModal() : leave())
+  // Leaving the presenter view also stops this device's own share (see the effect above).
+  const finish = async () => {
+    setEndState('busy')
+    if (await end()) leave()
+    else setEndState('failed')
+  }
 
   return (
     <main className="layout">
@@ -563,6 +577,9 @@ function Present({ state, connected, goto, ink, screen, token }: PresentProps) {
           <button className={sharing ? 'primary' : undefined} onClick={toggleShare} aria-pressed={sharing}>
             <Icon d={icons.cast} />{sharing ? 'หยุดแชร์จอ' : 'แชร์จอ'}
           </button>
+          <button className="danger-text" onClick={() => { setEndState('idle'); endRef.current?.showModal() }}>
+            <Icon d={icons.stop} />จบการนำเสนอ
+          </button>
           {shareError && <span className="error" role="alert">{shareError}</span>}
         </div>
         <SlideNav page={state.page} numPages={state.pdfUrl ? numPages : 0} go={go} />
@@ -580,6 +597,18 @@ function Present({ state, connected, goto, ink, screen, token }: PresentProps) {
           <button onClick={() => exitRef.current?.close()}>ยกเลิก</button>
           <button className="danger-text" onClick={() => { ink.clearAll(); leave() }}>ไม่บันทึก</button>
           <button className="primary" autoFocus onClick={leave}>บันทึก</button>
+        </div>
+      </dialog>
+
+      <dialog ref={endRef} className="confirm" aria-labelledby="end-title">
+        <h2 id="end-title">จบการนำเสนอ?</h2>
+        <p>ผู้ชมจะไม่เห็นสไลด์และหน้าจอที่แชร์อีก สไลด์นี้ยังอยู่ในประวัติพร้อมการเขียน เปิดนำเสนอต่อได้ภายหลัง</p>
+        {endState === 'failed' && <p className="error" role="alert">จบการนำเสนอไม่สำเร็จ ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง</p>}
+        <div className="confirm-actions">
+          <button autoFocus onClick={() => endRef.current?.close()}>ยกเลิก</button>
+          <button className="primary" disabled={endState === 'busy'} onClick={finish}>
+            {endState === 'busy' ? 'กำลังจบ…' : 'จบการนำเสนอ'}
+          </button>
         </div>
       </dialog>
     </main>

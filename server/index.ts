@@ -86,6 +86,12 @@ const server = Bun.serve<{ role: Role }>({
       return username ? Response.json({ username }) : unauthorized()
     }
 
+    if (url.pathname === '/api/end' && req.method === 'POST') {
+      if (!tokenOk(bearer(req))) return unauthorized()
+      endPresentation()
+      return new Response(null, { status: 204 })
+    }
+
     if (url.pathname === '/api/pdf' && req.method === 'DELETE') {
       if (!tokenOk(bearer(req))) return unauthorized()
       const id = currentDeckId()
@@ -220,6 +226,17 @@ function showDeck(deck: Deck) {
   state.pdfName = deck.name
   state.page = 1
   state.ink = inkByDeck.get(deck.id) ?? {}
+  publishState()
+}
+
+// Viewers go back to waiting. The deck stays in the history and keeps its drawings for next time.
+function endPresentation() {
+  const current = currentDeckId()
+  if (current) inkByDeck.set(current, state.ink)
+  sharer?.send(SCREEN_REPLACED) // a share running on another device stops too
+  clearTimeout(sharerGone)
+  sharer = null
+  Object.assign(state, { pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null })
   publishState()
 }
 
