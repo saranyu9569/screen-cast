@@ -1,16 +1,20 @@
 // Realtime slide server: one shared session, state in memory.
 // shortcut: single room, login sessions and slide state lost on restart — add rooms/persistence before real use.
 import type { ServerWebSocket } from 'bun'
-import { mkdir, unlink } from 'node:fs/promises'
+import { mkdir, rm, unlink } from 'node:fs/promises'
 import { join, normalize } from 'node:path'
 import { ACCOUNTS_FILE, DATA_DIR, loadAccounts, saveAccount } from './accounts'
 import { type Deck, loadDecks, saveDecks } from './decks'
 import { eraseStrokes, type Ink, parseStroke, upsertStroke } from './ink'
+import { pageCount, renderPage } from './slides'
 
 const PORT = Number(process.env.PORT ?? 3001)
 const MAX_BYTES = 50 * 1024 * 1024
 const UPLOAD_DIR = join(DATA_DIR, 'uploads') + '/'
 await mkdir(UPLOAD_DIR, { recursive: true })
+const pdfPath = (id: string) => `${UPLOAD_DIR}${id}.pdf`
+// Rendered slide pictures live in a folder named after the deck.
+const jpgPath = (id: string, page: number) => `${UPLOAD_DIR}${id}/${page}.jpg`
 // Built frontend (`bun run build`). In dev, Vite serves it instead and this folder may not exist.
 const DIST_DIR = new URL('../dist/', import.meta.url).pathname
 
@@ -36,9 +40,10 @@ const unauthorized = () => new Response('กรุณาเข้าสู่ร
 
 type Role = 'instructor' | 'viewer'
 // screen: set while the instructor shares their screen; viewers then show the relayed video instead of the slide.
+// pages: page count of the showing deck (0 when none), so viewers know it without opening the PDF.
 // ended: the instructor pressed "end presentation"; cleared when a deck or screen share starts again.
-type State = { pdfUrl: string | null; pdfName: string | null; page: number; ink: Ink; screen: { codec: string } | null; ended: boolean }
-const state: State = { pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null, ended: false }
+type State = { pdfUrl: string | null; pdfName: string | null; pages: number; page: number; ink: Ink; screen: { codec: string } | null; ended: boolean }
+const state: State = { pdfUrl: null, pdfName: null, pages: 0, page: 1, ink: {}, screen: null, ended: false }
 let sharer: ServerWebSocket<{ role: Role }> | null = null
 // A sharer whose socket drops gets this long to reconnect before viewers go back to the slides.
 const SHARER_GRACE_MS = 10_000
@@ -112,7 +117,11 @@ const server = Bun.serve<{ role: Role }>({
       const deck = (await loadDecks()).find((d) => d.id === id)
       if (!deck) return new Response('ไม่พบไฟล์นี้', { status: 404 })
       if (open && req.method === 'POST') {
-        if (id !== currentDeckId()) showDeck(deck)
+        if (id !== currentDeckId()) {
+          const pages = await pageCount(pdfPath(id)).catch(() => 0)
+          if (!pages) return new Response('เปิดไฟล์ PDF นี้ไม่ได้', { status: 422 })
+          showDeck(deck, pages)
+        }
         return new Response(null, { status: 204 })
       }
       if (!open && req.method === 'DELETE') {
@@ -132,15 +141,36 @@ const server = Bun.serve<{ role: Role }>({
       if (new TextDecoder().decode(bytes.slice(0, 5)) !== '%PDF-') return new Response('ไฟล์นี้ไม่ใช่ PDF', { status: 415 })
 
       const deck: Deck = { id: crypto.randomUUID(), name: file.name.slice(0, 200), uploadedAt: new Date().toISOString() }
-      await Bun.write(`${UPLOAD_DIR}${deck.id}.pdf`, bytes)
+      await Bun.write(pdfPath(deck.id), bytes)
+      const pages = await pageCount(pdfPath(deck.id)).catch(() => 0)
+      if (!pages) {
+        await unlink(pdfPath(deck.id)).catch(() => {})
+        return new Response('เปิดไฟล์ PDF นี้ไม่ได้ อาจเสียหรือมีรหัสผ่าน', { status: 422 })
+      }
       await saveDecks([deck, ...(await loadDecks())])
-      showDeck(deck)
+      showDeck(deck, pages)
       return new Response(null, { status: 204 })
+    }
+
+    const slide = url.pathname.match(/^\/api\/pdf\/([0-9a-f-]{36})\/(\d{1,5})\.jpg$/)
+    if (slide) {
+      const [, id, page] = slide
+      if (!(await Bun.file(pdfPath(id)).exists())) return new Response('Not found', { status: 404 })
+      const ok = await renderPage(pdfPath(id), jpgPath(id, Number(page)), Number(page)).catch((e) => {
+        console.error(`Rendering ${id} page ${page} failed:`, e)
+        return null
+      })
+      if (ok === null) return new Response('Render failed', { status: 500 })
+      if (!ok) return new Response('Not found', { status: 404 })
+      // A deck's file never changes (a new upload gets a new id), so its pictures can be cached forever.
+      return new Response(Bun.file(jpgPath(id, Number(page))), {
+        headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=31536000, immutable' },
+      })
     }
 
     const pdf = url.pathname.match(/^\/api\/pdf\/([0-9a-f-]{36})$/)
     if (pdf) {
-      const file = Bun.file(`${UPLOAD_DIR}${pdf[1]}.pdf`)
+      const file = Bun.file(pdfPath(pdf[1]))
       return (await file.exists())
         ? new Response(file, { headers: { 'Content-Type': 'application/pdf' } })
         : new Response('Not found', { status: 404 })
@@ -197,6 +227,7 @@ const server = Bun.serve<{ role: Role }>({
       if (msg.type === 'page') {
         state.page = p
         publishState()
+        prerender(p)
       } else if (msg.type === 'stroke') {
         const stroke = parseStroke(msg.stroke)
         if (stroke && upsertStroke(state.ink, p, stroke)) broadcast({ type: 'stroke', page: p, stroke })
@@ -221,15 +252,26 @@ const server = Bun.serve<{ role: Role }>({
   },
 })
 
-function showDeck(deck: Deck) {
+function showDeck(deck: Deck, pages: number) {
   const current = currentDeckId()
   if (current) inkByDeck.set(current, state.ink)
   state.pdfUrl = `/api/pdf/${deck.id}`
   state.pdfName = deck.name
+  state.pages = pages
   state.page = 1
   state.ink = inkByDeck.get(deck.id) ?? {}
   state.ended = false
   publishState()
+  prerender(1)
+}
+
+// Renders the page viewers are about to ask for, and the next one, so they don't wait on it.
+function prerender(page: number) {
+  const id = currentDeckId()
+  if (!id) return
+  for (const p of [page, page + 1]) {
+    if (p <= state.pages) renderPage(pdfPath(id), jpgPath(id, p), p).catch(() => {})
+  }
 }
 
 // Viewers go back to waiting. The deck stays in the history and keeps its drawings for next time.
@@ -239,17 +281,18 @@ function endPresentation() {
   sharer?.send(SCREEN_REPLACED) // a share running on another device stops too
   clearTimeout(sharerGone)
   sharer = null
-  Object.assign(state, { pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null, ended: true })
+  Object.assign(state, { pdfUrl: null, pdfName: null, pages: 0, page: 1, ink: {}, screen: null, ended: true })
   publishState()
 }
 
 async function deleteDeck(id: string) {
   if (!DECK_ID.test(id)) return
-  await unlink(`${UPLOAD_DIR}${id}.pdf`).catch(() => {})
+  await unlink(pdfPath(id)).catch(() => {})
+  await rm(`${UPLOAD_DIR}${id}/`, { recursive: true, force: true })
   await saveDecks((await loadDecks()).filter((d) => d.id !== id))
   inkByDeck.delete(id)
   if (id === currentDeckId()) {
-    Object.assign(state, { pdfUrl: null, pdfName: null, page: 1, ink: {} })
+    Object.assign(state, { pdfUrl: null, pdfName: null, pages: 0, page: 1, ink: {} })
     publishState()
   }
 }

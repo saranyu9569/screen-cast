@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import { useElementSize } from './hooks'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 
@@ -11,7 +12,7 @@ export function PdfSlide({ url, page, onLoad, children }: Props) {
   const boxRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
-  const [size, setSize] = useState({ w: 0, h: 0 })
+  const size = useElementSize(boxRef)
 
   useEffect(() => {
     const task = getDocument({ url })
@@ -24,13 +25,6 @@ export function PdfSlide({ url, page, onLoad, children }: Props) {
       setDoc(null)
     }
   }, [url, onLoad])
-
-  useEffect(() => {
-    const box = boxRef.current!
-    const ro = new ResizeObserver(() => setSize({ w: box.clientWidth, h: box.clientHeight }))
-    ro.observe(box)
-    return () => ro.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!doc || !size.w || page < 1 || page > doc.numPages) return

@@ -1,5 +1,5 @@
 // Shared hooks and constants used by both the viewer and instructor screens.
-import { useEffect, useState } from 'react'
+import { type RefObject, useEffect, useState } from 'react'
 
 export function useHash() {
   const [hash, setHash] = useState(location.hash)
@@ -9,6 +9,18 @@ export function useHash() {
     return () => removeEventListener('hashchange', on)
   }, [])
   return hash
+}
+
+// The element's current size in CSS px, kept up to date as it resizes.
+export function useElementSize(ref: RefObject<HTMLElement | null>) {
+  const [size, setSize] = useState({ w: 0, h: 0 })
+  useEffect(() => {
+    const el = ref.current!
+    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [ref])
+  return size
 }
 
 export function useArrowKeys(go: (delta: number) => void) {

@@ -13,6 +13,8 @@ export type Ink = Record<number, Stroke[]>
 export type SlideState = {
   pdfUrl: string | null
   pdfName: string | null
+  // Page count of the showing deck, 0 when none.
+  pages: number
   page: number
   ink: Ink
   // Set while the instructor shares their screen.
@@ -34,8 +36,9 @@ function applyInk(ink: Ink, msg: Message): Ink {
   switch (msg.type) {
     case 'stroke': {
       const list = ink[msg.page] ?? []
-      const i = list.findIndex((s) => s.id === msg.stroke.id)
-      return { ...ink, [msg.page]: i >= 0 ? list.with(i, msg.stroke) : [...list, msg.stroke] }
+      // map, not Array#with: smart TV browsers are too old for it.
+      const found = list.some((s) => s.id === msg.stroke.id)
+      return { ...ink, [msg.page]: found ? list.map((s) => (s.id === msg.stroke.id ? msg.stroke : s)) : [...list, msg.stroke] }
     }
     case 'erase':
       return { ...ink, [msg.page]: (ink[msg.page] ?? []).filter((s) => !msg.ids.includes(s.id)) }
@@ -50,7 +53,7 @@ function applyInk(ink: Ink, msg: Message): Ink {
 
 // Pass the instructor's login token to control slides; null joins as a viewer.
 export function useSlideSync(token: string | null) {
-  const [state, setState] = useState<SlideState>({ pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null, ended: false })
+  const [state, setState] = useState<SlideState>({ pdfUrl: null, pdfName: null, pages: 0, page: 1, ink: {}, screen: null, ended: false })
   const [connected, setConnected] = useState(false)
   const [laser, setLaser] = useState<{ page: number; at: [number, number] } | null>(null)
   const wsRef = useRef<WebSocket | null>(null)

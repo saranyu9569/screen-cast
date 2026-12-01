@@ -53,7 +53,7 @@ a.who:hover { background: var(--teal-soft); }
   background: var(--stage);
   overflow: hidden;
 }
-.slide-box canvas { box-shadow: 0 2px 16px rgb(20 33 61 / 0.18); }
+.slide-box canvas, .slide-box img { box-shadow: 0 2px 16px rgb(20 33 61 / 0.18); }
 
 .empty {
   margin: 0;

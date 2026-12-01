@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { InstructorGate } from './Instructor'
 import { InkLayer } from './InkLayer'
-import { PdfSlide } from './PdfSlide'
 import { ScreenView } from './ScreenView'
+import { SlideImage } from './SlideImage'
 import { useSlideSync } from './useSlideSync'
 import { clamp, useArrowKeys, useHash, usePinnedBar } from './hooks'
 import { FullscreenButton, LockButton, PersonIcon, SlideNav, Status } from './ui'
@@ -10,7 +10,6 @@ import './App.css'
 
 function Viewer() {
   const { state, connected, laser, onScreenChunk } = useSlideSync(null)
-  const [numPages, setNumPages] = useState(0)
   const [following, setFollowing] = useState(true)
   const [ownPage, setOwnPage] = useState(1)
   const [seenUrl, setSeenUrl] = useState(state.pdfUrl)
@@ -22,6 +21,7 @@ function Viewer() {
     setFollowing(true)
   }
 
+  const numPages = state.pages
   const page = following ? state.page : ownPage
   const go = (d: number) => {
     setOwnPage(clamp(page + d, numPages))
@@ -35,9 +35,9 @@ function Viewer() {
         ? <ScreenView codec={state.screen.codec} chunkRef={onScreenChunk} />
         : state.pdfUrl
         ? (
-          <PdfSlide url={state.pdfUrl} page={page} onLoad={setNumPages}>
+          <SlideImage url={state.pdfUrl} page={page}>
             <InkLayer strokes={state.ink[page] ?? []} laserAt={laser?.page === page ? laser.at : null} />
-          </PdfSlide>
+          </SlideImage>
         )
         : state.ended
         ? <p className="empty" role="status">การนำเสนอจบแล้ว ขอบคุณที่รับชม</p>
