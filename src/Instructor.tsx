@@ -458,7 +458,10 @@ function Present({ state, connected, goto, ink, screen, token }: PresentProps) {
     if (!canShareScreen()) return setShareError('การแชร์จอต้องใช้ Chrome หรือ Edge บนคอมพิวเตอร์ หรือแอป VIEW บนแท็บเล็ต')
     try {
       const share = await startScreenShare({
-        onStart: screen.start,
+        onStart: (codec) => screen.start(codec, () => {
+          stopShare.current?.()
+          setShareError('มีเครื่องอื่นแชร์จอแทนแล้ว')
+        }),
         onChunk: screen.send,
         backlog: screen.backlog,
         onEnd: () => {

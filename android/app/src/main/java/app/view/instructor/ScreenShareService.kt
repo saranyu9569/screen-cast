@@ -26,6 +26,8 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
+import org.json.JSONException
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -153,7 +155,8 @@ class ScreenShareService : Service() {
         if (stopping) return
         socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send("""{"type":"screenStart","codec":"$CODEC"}""")
+                // A resume never takes the screen back from another device that started sharing meanwhile.
+                webSocket.send("""{"type":"screenStart","codec":"$CODEC","resume":$connected}""")
                 handler.post {
                     if (stopping || webSocket !== socket) return@post
                     live = webSocket
@@ -163,6 +166,13 @@ class ScreenShareService : Service() {
                         onFirstOpen()
                     }
                 }
+            }
+
+            // Another device started sharing: stop, or this tablet keeps capturing for nobody.
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (!text.contains("screenReplaced")) return // skip parsing the room's slide and ink traffic
+                val type = try { JSONObject(text).optString("type") } catch (_: JSONException) { "" }
+                if (type == "screenReplaced") handler.post { stopSharing() }
             }
 
             // Answer the server's close so onClosed follows.

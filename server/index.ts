@@ -39,6 +39,9 @@ type Role = 'instructor' | 'viewer'
 type State = { pdfUrl: string | null; pdfName: string | null; page: number; ink: Ink; screen: { codec: string } | null }
 const state: State = { pdfUrl: null, pdfName: null, page: 1, ink: {}, screen: null }
 let sharer: ServerWebSocket<{ role: Role }> | null = null
+// A sharer whose socket drops gets this long to reconnect before viewers go back to the slides.
+const SHARER_GRACE_MS = 10_000
+let sharerGone: ReturnType<typeof setTimeout> | undefined
 // Drawings of decks that aren't showing right now, so switching decks doesn't lose them (memory only).
 const inkByDeck = new Map<string, Ink>()
 const currentDeckId = () => state.pdfUrl?.split('/').pop() ?? null
@@ -47,6 +50,7 @@ const MAX_CHUNK_BYTES = 2 * 1024 * 1024
 // Every socket message is { type, ... }: 'state' carries the whole state, the others are ink edits.
 const broadcast = (msg: object): void => { server.publish('room', JSON.stringify(msg)) }
 const publishState = () => broadcast({ type: 'state', ...state })
+const SCREEN_REPLACED = JSON.stringify({ type: 'screenReplaced' }) // to a sharer whose share another device took over
 
 const server = Bun.serve<{ role: Role }>({
   port: PORT,
@@ -153,10 +157,17 @@ const server = Bun.serve<{ role: Role }>({
         if (ws === sharer && raw.byteLength > 9) ws.publish('room', raw)
         return
       }
-      let msg: { type?: unknown; page?: unknown; stroke?: unknown; ids?: unknown; codec?: unknown }
+      let msg: { type?: unknown; page?: unknown; stroke?: unknown; ids?: unknown; codec?: unknown; resume?: unknown }
       try { msg = JSON.parse(raw) } catch { return }
       if (msg?.type === 'screenStart') {
         if (typeof msg.codec !== 'string' || !/^[a-z0-9.]{1,64}$/i.test(msg.codec)) return
+        // Another device is sharing: a new share takes over and tells it to stop, but a share resuming after a
+        // reconnect never takes the screen back from whoever started sharing since.
+        if (sharer && sharer !== ws) {
+          if (msg.resume === true) return void ws.send(SCREEN_REPLACED)
+          sharer.send(SCREEN_REPLACED)
+        }
+        clearTimeout(sharerGone)
         sharer = ws
         state.screen = { codec: msg.codec }
         publishState()
@@ -195,7 +206,9 @@ const server = Bun.serve<{ role: Role }>({
       }
     },
     close(ws) {
-      if (ws === sharer) stopScreen()
+      if (ws !== sharer) return
+      sharer = null
+      sharerGone = setTimeout(stopScreen, SHARER_GRACE_MS)
     },
   },
 })
@@ -222,6 +235,7 @@ async function deleteDeck(id: string) {
 }
 
 function stopScreen() {
+  clearTimeout(sharerGone)
   sharer = null
   state.screen = null
   publishState()

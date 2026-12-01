@@ -26,6 +26,7 @@ type Message =
   | { type: 'clearPage'; page: number }
   | { type: 'clear' }
   | { type: 'laser'; page: number; at: [number, number] | null }
+  | { type: 'screenReplaced' }
 
 function applyInk(ink: Ink, msg: Message): Ink {
   switch (msg.type) {
@@ -53,8 +54,9 @@ export function useSlideSync(token: string | null) {
   const wsRef = useRef<WebSocket | null>(null)
   // Receives binary screen-video chunks; set by the component that decodes them.
   const onScreenChunk = useRef<((chunk: ArrayBuffer) => void) | null>(null)
-  // Codec of this tab's own screen share while it runs.
+  // Codec of this tab's own screen share while it runs, and what to do when another device takes it over.
   const shareCodec = useRef<string | null>(null)
+  const onShareReplaced = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     let closed = false
@@ -68,13 +70,14 @@ export function useSlideSync(token: string | null) {
       ws.binaryType = 'arraybuffer'
       ws.onopen = () => {
         setConnected(true)
-        // The server ends a share when the sharer's socket drops; a reconnect picks it back up.
-        if (shareCodec.current) ws.send(JSON.stringify({ type: 'screenStart', codec: shareCodec.current }))
+        // The server holds a share briefly when the sharer's socket drops; resuming picks it back up.
+        if (shareCodec.current) ws.send(JSON.stringify({ type: 'screenStart', codec: shareCodec.current, resume: true }))
       }
       ws.onmessage = (e) => {
         if (e.data instanceof ArrayBuffer) return onScreenChunk.current?.(e.data)
         const msg: Message = JSON.parse(e.data)
-        if (msg.type === 'laser') setLaser(msg.at ? { page: msg.page, at: msg.at } : null)
+        if (msg.type === 'screenReplaced') onShareReplaced.current?.()
+        else if (msg.type === 'laser') setLaser(msg.at ? { page: msg.page, at: msg.at } : null)
         else if (msg.type === 'state') {
           const { type: _type, ...next } = msg // eslint-disable-line @typescript-eslint/no-unused-vars
           setState(next)
@@ -115,12 +118,14 @@ export function useSlideSync(token: string | null) {
     if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(data)
   }
   const screen = {
-    start: (codec: string) => {
+    start: (codec: string, onReplaced: () => void) => {
       shareCodec.current = codec
+      onShareReplaced.current = onReplaced
       raw(JSON.stringify({ type: 'screenStart', codec }))
     },
     stop: () => {
       shareCodec.current = null
+      onShareReplaced.current = null
       raw(JSON.stringify({ type: 'screenStop' }))
     },
     send: (chunk: ArrayBuffer) => raw(chunk),
