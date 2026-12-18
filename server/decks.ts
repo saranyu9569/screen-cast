@@ -1,14 +1,15 @@
 // Every uploaded PDF, newest first, so instructors can reopen an earlier deck.
 import { join } from 'node:path'
 import { DATA_DIR } from './accounts'
+import { createMutex, readJson, writeJsonAtomic } from './jsonfile'
 
 export type Deck = { id: string; name: string; uploadedAt: string }
 
 const DECKS_FILE = join(DATA_DIR, 'decks.json')
+const locked = createMutex()
 
-export async function loadDecks(): Promise<Deck[]> {
-  const file = Bun.file(DECKS_FILE)
-  return (await file.exists()) ? file.json() : []
-}
+export const loadDecks = () => readJson<Deck[]>(DECKS_FILE, [], Array.isArray)
 
-export const saveDecks = (decks: Deck[]) => Bun.write(DECKS_FILE, JSON.stringify(decks, null, 2) + '\n')
+// Read-modify-write under a lock, so concurrent uploads and deletes can't overwrite each other's change.
+export const updateDecks = (change: (decks: Deck[]) => Deck[]) =>
+  locked(async () => writeJsonAtomic(DECKS_FILE, change(await loadDecks())))

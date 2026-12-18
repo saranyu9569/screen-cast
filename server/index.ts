@@ -4,7 +4,7 @@ import type { ServerWebSocket } from 'bun'
 import { mkdir, rm, unlink } from 'node:fs/promises'
 import { join, normalize } from 'node:path'
 import { ACCOUNTS_FILE, DATA_DIR, loadAccounts, saveAccount } from './accounts'
-import { type Deck, loadDecks, saveDecks } from './decks'
+import { type Deck, loadDecks, updateDecks } from './decks'
 import { eraseStrokes, type Ink, parseStroke, upsertStroke } from './ink'
 import { pageCount, renderPage } from './slides'
 
@@ -147,7 +147,7 @@ const server = Bun.serve<{ role: Role }>({
         await unlink(pdfPath(deck.id)).catch(() => {})
         return new Response('เปิดไฟล์ PDF นี้ไม่ได้ อาจเสียหรือมีรหัสผ่าน', { status: 422 })
       }
-      await saveDecks([deck, ...(await loadDecks())])
+      await updateDecks((decks) => [deck, ...decks])
       showDeck(deck, pages)
       return new Response(null, { status: 204 })
     }
@@ -289,7 +289,7 @@ async function deleteDeck(id: string) {
   if (!DECK_ID.test(id)) return
   await unlink(pdfPath(id)).catch(() => {})
   await rm(`${UPLOAD_DIR}${id}/`, { recursive: true, force: true })
-  await saveDecks((await loadDecks()).filter((d) => d.id !== id))
+  await updateDecks((decks) => decks.filter((d) => d.id !== id))
   inkByDeck.delete(id)
   if (id === currentDeckId()) {
     Object.assign(state, { pdfUrl: null, pdfName: null, pages: 0, page: 1, ink: {} })
