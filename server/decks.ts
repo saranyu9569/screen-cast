@@ -1,14 +1,15 @@
 // Every uploaded PDF, newest first, so instructors can reopen an earlier deck.
 import { join } from 'node:path'
 import { DATA_DIR } from './accounts'
+import { readJson, updateJson } from './jsonStore'
 
 export type Deck = { id: string; name: string; uploadedAt: string }
 
 const DECKS_FILE = join(DATA_DIR, 'decks.json')
+const isDecks = (v: unknown): v is Deck[] => Array.isArray(v)
+const empty = (): Deck[] => []
 
-export async function loadDecks(): Promise<Deck[]> {
-  const file = Bun.file(DECKS_FILE)
-  return (await file.exists()) ? file.json() : []
-}
+export const loadDecks = () => readJson(DECKS_FILE, empty, isDecks)
 
-export const saveDecks = (decks: Deck[]) => Bun.write(DECKS_FILE, JSON.stringify(decks, null, 2) + '\n')
+/** Edits the list one change at a time, so overlapping uploads and deletes all land. */
+export const updateDecks = (change: (decks: Deck[]) => Deck[]) => updateJson(DECKS_FILE, empty, isDecks, change)
